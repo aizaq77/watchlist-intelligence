@@ -1,0 +1,4 @@
+watchlist-data.json
+watchlist.json
+*.bak
+.env

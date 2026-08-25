@@ -1,0 +1,589 @@
+{
+  "name": "Watchlist Intelligence — AI Crypto & Equity Briefing",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      },
+      "id": "trigger",
+      "name": "Daily Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1140,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## START HERE\n\n**1.** Open the **Watchlist** node. Paste two free API keys and edit the asset list.\n\n**2.** Attach an AI model to both AI nodes (any provider).\n\n**3.** Set your chat ID in **Telegram Briefing**, or delete that node.\n\n**4.** Run it.\n\n---\n\n`STORAGE = 'memory'` works everywhere.\n\n`STORAGE = 'file'` adds the dashboard + call history. Self-hosted only.",
+        "height": 380,
+        "width": 380,
+        "color": 4
+      },
+      "id": "note--1140460",
+      "name": "Note [-1140, 460]",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1140,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Why retries are OFF\n\nn8n retries the **whole node**, not the failed item. One rate-limited request re-fires every request in the node, turning a hiccup into a real 429 burst.\n\nBatching + continue-on-error is safer: one bad asset degrades to a DATA PROBLEM line instead of killing the briefing.",
+        "height": 260,
+        "width": 400,
+        "color": 3
+      },
+      "id": "note--700-190",
+      "name": "Note [-700, -190]",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -700,
+        -190
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## The point of this workflow\n\nAll maths happens in **Compute Indicators** before the model sees anything. Ask an LLM to derive RSI from candles and it will produce a confident wrong number.\n\nThe model interprets pre-computed facts. It never sees raw candles.\n\n**Data completeness is computed in code**, so the model cannot claim high confidence on two headlines.",
+        "height": 300,
+        "width": 400,
+        "color": 5
+      },
+      "id": "note-400470",
+      "name": "Note [400, 470]",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        400,
+        470
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// ═══════════════════════════════════════════════════════════════════\n//  1. STORAGE MODE\n//     'memory' - watchlist lives in this node. Works on any n8n,\n//                including n8n Cloud. No dashboard, no call history.\n//     'file'   - watchlist read from disk, editable from the dashboard.\n//                Self-hosted only: needs NODE_FUNCTION_ALLOW_BUILTIN=fs\n//                and a volume mounted at /data/watchlist.\n// ═══════════════════════════════════════════════════════════════════\nconst STORAGE = 'memory';\nconst DATA_DIR = '/data/watchlist';\n\n// ═══════════════════════════════════════════════════════════════════\n//  2. API KEYS  (both free, no card required)\n//     CoinGecko Demo : coingecko.com -> Developers Dashboard  (crypto)\n//     Twelve Data    : twelvedata.com -> Dashboard            (equities)\n//     Set them as n8n environment variables, or paste below.\n// ═══════════════════════════════════════════════════════════════════\nconst CG_KEY = $env.CG_KEY || 'PASTE_COINGECKO_DEMO_KEY';\nconst TD_KEY = $env.TD_KEY || 'PASTE_TWELVEDATA_KEY';\n\n// ═══════════════════════════════════════════════════════════════════\n//  3. WATCHLIST  (used in 'memory' mode, and as fallback in 'file' mode)\n//     crypto -> id = CoinGecko coin id, lowercase slug, NOT the ticker\n//               bitcoin / ethereum / solana / ripple / pax-gold\n//     equity -> id = ticker as Twelve Data spells it\n//               AAPL / NVDA / VOO / GLD\n// ═══════════════════════════════════════════════════════════════════\nconst WATCHLIST = [\n  { symbol: 'BTC',  name: 'Bitcoin',   type: 'crypto', id: 'bitcoin',  news: '\"Bitcoin\" OR BTC crypto' },\n  { symbol: 'ETH',  name: 'Ethereum',  type: 'crypto', id: 'ethereum', news: '\"Ethereum\" OR ETH crypto' },\n  { symbol: 'NVDA', name: 'NVIDIA',    type: 'equity', id: 'NVDA',     news: 'NVIDIA NVDA stock' },\n  { symbol: 'AAPL', name: 'Apple',     type: 'equity', id: 'AAPL',     news: 'Apple AAPL stock' },\n];\n\nconst NEWS_WINDOW = '3d';   // how far back to pull headlines\n\n// ── nothing below here needs editing ───────────────────────────────\nlet cfg = { assets: WATCHLIST, news_window: NEWS_WINDOW };\n\nif (STORAGE === 'file') {\n  try {\n    const fs = require('fs');\n    const f = JSON.parse(fs.readFileSync(DATA_DIR + '/watchlist.json', 'utf8'));\n    if (Array.isArray(f.assets) && f.assets.length) cfg = f;\n  } catch (e) {\n    // no file yet, or fs unavailable - fall back to the inline list\n  }\n}\n\nconst list = cfg.assets;\nconst win = cfg.news_window || NEWS_WINDOW;\n\nconst coingecko = (id) =>\n  'https://api.coingecko.com/api/v3/coins/' + id + '/market_chart?vs_currency=usd&days=365'\n  + (CG_KEY && CG_KEY.indexOf('PASTE') === -1 ? '&x_cg_demo_api_key=' + CG_KEY : '');\n\nconst twelvedata = (sym) =>\n  'https://api.twelvedata.com/time_series?symbol=' + encodeURIComponent(sym)\n  + '&interval=1day&outputsize=400&apikey=' + TD_KEY;\n\nreturn list.map((a) => {\n  const id = a.type === 'crypto' ? String(a.id).toLowerCase() : String(a.id).toUpperCase();\n  return { json: Object.assign({}, a, {\n    id,\n    url: a.type === 'crypto' ? coingecko(id) : twelvedata(id),\n    newsUrl: 'https://news.google.com/rss/search?q='\n      + encodeURIComponent((a.news || a.name) + ' when:' + win)\n      + '&hl=en-US&gl=US&ceid=US:en',\n    _storage: STORAGE,\n    _dataDir: DATA_DIR,\n  })};\n});"
+      },
+      "id": "watchlist",
+      "name": "Watchlist",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -920,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 9000
+            }
+          }
+        }
+      },
+      "id": "fetch-price-history",
+      "name": "Fetch Price History",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -700,
+        400
+      ],
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Deterministic technical analysis. The LLM never sees raw candles.\nconst meta = $('Watchlist').all();\nconst input = $input.all();\n\nconst round = (v, d = 2) => (v === null || v === undefined || !isFinite(v)) ? null : +v.toFixed(d);\nconst sma = (a, n) => a.length >= n ? a.slice(-n).reduce((x, y) => x + y, 0) / n : null;\nconst pct = (a, b) => (a && b) ? ((a - b) / b) * 100 : null;\n\nfunction rsi(c, p = 14) {\n  if (c.length < p + 1) return null;\n  let g = 0, l = 0;\n  for (let i = 1; i <= p; i++) { const d = c[i] - c[i - 1]; if (d > 0) g += d; else l -= d; }\n  let ag = g / p, al = l / p;\n  for (let i = p + 1; i < c.length; i++) {          // Wilder smoothing\n    const d = c[i] - c[i - 1];\n    ag = (ag * (p - 1) + (d > 0 ? d : 0)) / p;\n    al = (al * (p - 1) + (d < 0 ? -d : 0)) / p;\n  }\n  if (al === 0) return 100;\n  return 100 - 100 / (1 + ag / al);\n}\n\nconst out = [];\nfor (let i = 0; i < input.length; i++) {\n  const m = meta[i].json;\n  const r = input[i].json || {};\n  let closes = [], vols = [], stamps = [];\n\n  // ── unwrap: handles JSON or Text response format ──\n  let payload = (r && r.data !== undefined) ? r.data : r;\n  if (typeof payload === 'string') {\n    const s = payload.trim();\n    if (s.charAt(0) === '{') { try { payload = JSON.parse(s); } catch (e) {} }\n  }\n\n  // ── shape detection ──\n  if (payload && payload.prices) {                                    // CoinGecko\n    closes = payload.prices.map((p) => p[1]);\n    vols   = (payload.total_volumes || []).map((p) => p[1]);\n    stamps = payload.prices.map((p) => new Date(p[0]).toISOString().slice(0, 10));\n  } else if (payload && Object.keys(payload).some((k) => k.indexOf('Time Series') === 0)) {   // Alpha Vantage\n    const key = Object.keys(payload).find((k) => k.indexOf('Time Series') === 0);\n    const series = payload[key];\n    const dates = Object.keys(series).sort();       // ascending = chronological\n    for (const d of dates) {\n      const row = series[d];\n      const c = parseFloat(row['4. close'] || row['5. adjusted close']);\n      const v = parseFloat(row['5. volume'] || row['6. volume']);\n      if (isFinite(c)) { closes.push(c); vols.push(isFinite(v) ? v : 0); stamps.push(d); }\n    }\n  } else if (payload && Array.isArray(payload.values)) {              // Twelve Data (newest first)\n    const rows = payload.values.slice().reverse();\n    for (const row of rows) {\n      const c = parseFloat(row.close);\n      const v = parseFloat(row.volume);\n      if (isFinite(c)) { closes.push(c); vols.push(isFinite(v) ? v : 0); stamps.push(String(row.datetime).slice(0, 10)); }\n    }\n  } else if (payload && payload.chart) {                             // Yahoo\n    const res = (payload.chart.result || [])[0] || {};\n    const q = (res.indicators && res.indicators.quote && res.indicators.quote[0]) || {};\n    const ts = res.timestamp || [];\n    (q.close || []).forEach((c, k) => {\n      if (c !== null && c !== undefined) {\n        closes.push(c);\n        vols.push((q.volume || [])[k] || 0);\n        stamps.push(ts[k] ? new Date(ts[k] * 1000).toISOString().slice(0, 10) : '');\n      }\n    });\n  }\n\n  closes = closes.slice(-400);\n  vols   = vols.slice(-400);\n  stamps = stamps.slice(-400);\n\n  // ── guard: a failed fetch degrades to a DATA PROBLEM line, not a crash ──\n  if (closes.length < 30) {\n    const why = payload && (payload.Note || payload.Information || payload['Error Message'] || payload.message || payload.status);\n    out.push({ json: Object.assign({}, m, {\n      error: 'insufficient price history' + (why ? ' (' + String(why).slice(0, 120) + ')' : ''),\n      history_points: closes.length,\n      series: [],\n    })});\n    continue;\n  }\n\n  // ── derived values ──\n  const price = closes[closes.length - 1];\n  const at = (n) => closes[closes.length - 1 - n] !== undefined ? closes[closes.length - 1 - n] : closes[0];\n  const win = closes.slice(-260);\n  const hi52 = Math.max.apply(null, win);\n  const lo52 = Math.min.apply(null, win);\n\n  const rets = [];\n  for (let k = 1; k < closes.length; k++) rets.push(Math.log(closes[k] / closes[k - 1]));\n  const r30 = rets.slice(-30);\n  const mu = r30.reduce((a, b) => a + b, 0) / r30.length;\n  const sd = Math.sqrt(r30.reduce((a, b) => a + Math.pow(b - mu, 2), 0) / r30.length);\n  const annVol = sd * Math.sqrt(m.type === 'crypto' ? 365 : 252) * 100;\n\n  const s20 = sma(closes, 20), s50 = sma(closes, 50), s200 = sma(closes, 200);\n  const volAvg = vols.length >= 20 ? vols.slice(-20).reduce((a, b) => a + b, 0) / 20 : null;\n\n  let stack = 'n/a';\n  if (s20 && s50 && s200) {\n    if (s20 > s50 && s50 > s200) stack = 'bullish (20 > 50 > 200)';\n    else if (s20 < s50 && s50 < s200) stack = 'bearish (20 < 50 < 200)';\n    else stack = 'mixed / transitioning';\n  }\n\n  const dp = price < 10 ? 4 : 2;\n\n  out.push({ json: Object.assign({}, m, {\n    price: round(price, dp),\n    chg_1d:  round(pct(price, at(1))),\n    chg_7d:  round(pct(price, at(7))),\n    chg_30d: round(pct(price, at(30))),\n    chg_90d: round(pct(price, at(90))),\n    sma20: round(s20), sma50: round(s50), sma200: round(s200),\n    price_vs_sma50_pct:  round(pct(price, s50)),\n    price_vs_sma200_pct: round(pct(price, s200)),\n    ma_stack: stack,\n    rsi14: round(rsi(closes)),\n    ann_vol_30d_pct: round(annVol, 1),\n    high_52w: round(hi52), low_52w: round(lo52),\n    pct_from_52w_high: round(pct(price, hi52)),\n    pct_above_52w_low: round(pct(price, lo52)),\n    volume_vs_20d_avg_pct: volAvg ? round(pct(vols[vols.length - 1], volAvg)) : null,\n    history_points: closes.length,\n    // for the chart page\n    series: (function () {\n      const seen = {};\n      stamps.forEach((t, k) => { if (t) seen[t] = round(closes[k], dp); });\n      return Object.keys(seen).sort().map((t) => ({ t, c: seen[t] })).slice(-300);\n    })(),\n  })});\n}\nreturn out;"
+      },
+      "id": "compute-indicators",
+      "name": "Compute Indicators",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -480,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.newsUrl }}",
+        "options": {
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1200
+            }
+          },
+          "response": {
+            "response": {
+              "responseFormat": "text"
+            }
+          }
+        }
+      },
+      "id": "fetch-news-rss",
+      "name": "Fetch News RSS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -260,
+        400
+      ],
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Google News RSS -> deduplicated headlines, attached back to each asset.\nconst base = $('Compute Indicators').all();\nconst input = $input.all();\n\n// Google News double-escapes entities, so unescape twice.\nconst unesc = (s) => s\n  .replace(/&lt;/g, '<').replace(/&gt;/g, '>')\n  .replace(/&quot;/g, '\"').replace(/&#0?39;/g, \"'\").replace(/&apos;/g, \"'\")\n  .replace(/&#x27;/gi, \"'\").replace(/&nbsp;/g, ' ')\n  .replace(/&amp;/g, '&');\nconst decode = (s) => unesc(unesc(\n    s.replace(/<!\\[CDATA\\[/g, '').replace(/\\]\\]>/g, '')\n  )).replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\n\nreturn input.map((it, i) => {\n  const xml = String(it.json.data || '');\n  const blocks = xml.split('<item>').slice(1, 25);\n  const seen = new Set();\n  const headlines = [];\n  for (const b of blocks) {\n    const t = b.match(/<title>([\\s\\S]*?)<\\/title>/);\n    const d = b.match(/<pubDate>([\\s\\S]*?)<\\/pubDate>/);\n    const src = b.match(/<source[^>]*>([\\s\\S]*?)<\\/source>/);\n    const lnk = b.match(/<link>([\\s\\S]*?)<\\/link>/);\n    if (!t) continue;\n    const title = decode(t[1]);\n    if (title.length < 12) continue;\n    const key = title.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 55);\n    if (seen.has(key)) continue;\n    seen.add(key);\n    headlines.push({ title, source: src ? decode(src[1]) : null,\n                     published: d ? d[1].trim() : null, link: lnk ? lnk[1].trim() : null });\n    if (headlines.length >= 10) break;\n  }\n  return { json: Object.assign({}, base[i].json, { headlines, headline_count: headlines.length }) };\n});"
+      },
+      "id": "parse-news",
+      "name": "Parse News",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -40,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.alternative.me/fng/?limit=1",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "fetch-fear-greed",
+      "name": "Fetch Fear & Greed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -920,
+        80
+      ],
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Macro backdrop, fetched once per run and cross-joined onto every asset.\nconst TD_KEY = $env.TD_KEY || 'PASTE_TWELVEDATA_KEY';\n\nconst fngArr = ($input.first().json || {}).data || [];\nconst fng = fngArr[0] || {};\n\n// Liquid ETF proxies: free data tiers do not carry ^VIX / ^TNX / futures.\nconst SYMBOLS = [\n  { key: 'S&P 500 (SPY)',                 sym: 'SPY' },\n  { key: 'Nasdaq 100 (QQQ)',              sym: 'QQQ' },\n  { key: 'Equity volatility (VIXY)',      sym: 'VIXY' },\n  { key: '20y+ Treasuries (TLT, price)',  sym: 'TLT' },\n  { key: 'US Dollar (UUP)',               sym: 'UUP' },\n  { key: 'Gold (GLD)',                    sym: 'GLD' },\n  { key: 'Crude oil (USO)',               sym: 'USO' },\n];\n\nreturn SYMBOLS.map((s) => ({ json: {\n  key: s.key, sym: s.sym,\n  fng_value: fng.value || null,\n  fng_class: fng.value_classification || null,\n  url: 'https://api.twelvedata.com/time_series?symbol=' + s.sym\n     + '&interval=1day&outputsize=30&apikey=' + TD_KEY,\n}}));"
+      },
+      "id": "macro-symbols",
+      "name": "Macro Symbols",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -700,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.url }}",
+        "options": {
+          "timeout": 30000,
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 9000
+            }
+          }
+        }
+      },
+      "id": "fetch-macro-quotes",
+      "name": "Fetch Macro Quotes",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -480,
+        80
+      ],
+      "retryOnFail": false,
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const meta = $('Macro Symbols').all();\nconst input = $input.all();\nconst round = (v, d = 2) => (v === null || v === undefined || !isFinite(v)) ? null : +v.toFixed(d);\n\nconst lines = [];\nfor (let i = 0; i < input.length; i++) {\n  const m = meta[i].json;\n  const r = input[i].json || {};\n  const vals = Array.isArray(r.values) ? r.values : null;\n  if (!vals) {\n    const why = r.message ? ' (' + String(r.message).slice(0, 60) + ')' : '';\n    lines.push(m.key + ': unavailable this run' + why);\n    continue;\n  }\n  const c = vals.slice().reverse().map((v) => parseFloat(v.close)).filter(isFinite);\n  if (c.length < 5) { lines.push(m.key + ': unavailable this run'); continue; }\n  const p = c[c.length - 1], prev = c[c.length - 2], back = c[Math.max(0, c.length - 22)];\n  lines.push(m.key + ': ' + round(p)\n    + ' (1d ' + round(((p - prev) / prev) * 100) + '%'\n    + ', 1mo ' + round(((p - back) / back) * 100) + '%)');\n}\n\nconst f = meta[0].json;\nif (f.fng_value) lines.push('Crypto Fear & Greed index: ' + f.fng_value + ' (' + f.fng_class + ')');\n\nreturn [{ json: { macro_lines: lines, macro_text: lines.join('\\n'), as_of_utc: new Date().toISOString() } }];"
+      },
+      "id": "build-macro-context",
+      "name": "Build Macro Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -260,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineAll",
+        "options": {}
+      },
+      "id": "merge",
+      "name": "Merge Context",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        180,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const input = $input.all();\n\nconst line = (label, val, suffix) =>\n  (val === null || val === undefined || val === '') ? null : '  ' + label + ': ' + val + (suffix || '');\n\nreturn input.map((it) => {\n  const a = it.json;\n\n  const tech = [\n    line('Last price', a.price),\n    line('Change 1d / 7d / 30d / 90d', [a.chg_1d, a.chg_7d, a.chg_30d, a.chg_90d].join('% / ') + '%'),\n    line('SMA20 / SMA50 / SMA200', a.sma20 + ' / ' + a.sma50 + ' / ' + a.sma200),\n    line('Moving-average stack', a.ma_stack),\n    line('Price vs SMA50', a.price_vs_sma50_pct, '%'),\n    line('Price vs SMA200', a.price_vs_sma200_pct, '%'),\n    line('RSI(14)', a.rsi14),\n    line('Annualised 30d volatility', a.ann_vol_30d_pct, '%'),\n    line('52w high / low', a.high_52w + ' / ' + a.low_52w),\n    line('Distance from 52w high', a.pct_from_52w_high, '%'),\n    line('Above 52w low by', a.pct_above_52w_low, '%'),\n    line('Latest volume vs 20d average', a.volume_vs_20d_avg_pct, '%'),\n    line('Sessions of history available', a.history_points),\n  ].filter(Boolean).join('\\n');\n\n  const heads = a.headlines || [];\n  const news = heads.length\n    ? heads.map((h, i) => '  ' + (i + 1) + '. ' + h.title\n        + (h.source ? ' [' + h.source + ']' : '')\n        + (h.published ? ' (' + h.published + ')' : '')).join('\\n')\n    : '  (none retrieved this run)';\n\n  // Data completeness is computed here, not guessed by the model.\n  const hasHist  = (a.history_points || 0) >= 200;\n  const hasNews  = heads.length >= 3;\n  const hasMacro = !!(a.macro_text && a.macro_text.indexOf('unavailable') === -1);\n  const inventory = [\n    '  Price history: ' + (a.history_points || 0) + ' sessions' + (hasHist ? '' : '  <-- THIN, below 200'),\n    '  Headlines: ' + heads.length + (hasNews ? '' : '  <-- THIN, fewer than 3'),\n    '  Macro backdrop: ' + (hasMacro ? 'complete' : 'PARTIAL OR MISSING'),\n  ].join('\\n');\n\n  const prompt = [\n'You are a markets research analyst writing one asset section of an internal daily briefing.',\n'This is research and evidence summarisation, not personalised investment advice. Your reader is a',\n'retail investor who makes their own decisions and wants to know what the evidence actually supports',\n'and how much weight it can bear.',\n'',\n'HARD RULES',\n'1. Use ONLY the figures supplied below. Never invent a price, level, date, ratio or statistic.',\n'   If you want a number that is not here, say it is unavailable instead of estimating it.',\n'2. Headlines come from a news aggregator and are noisy: some are clickbait, some concern a',\n'   different company with a similar name, some are near-duplicates, some are promotional.',\n'   Discount low-quality items explicitly and say plainly when the news flow is thin.',\n'3. Separate observation from inference. \"RSI is 71\" is an observation; \"the move looks stretched\"',\n'   is an inference. Make clear which you are doing.',\n'4. Where evidence conflicts, say so in the conflicts field rather than averaging it into a',\n'   bland middle. A genuine contradiction is more useful to the reader than false coherence.',\n'5. Do not tell the reader to buy, sell, or size a position. Describe conditions, name the levels',\n'   that matter, and state what would change your read.',\n'',\n'THE THREE LENSES (address each separately, do not blur them)',\n'  MACRO  - the backdrop below: equity direction, rates, dollar, gold, volatility, sentiment.',\n'           What does this regime imply for this KIND of asset? Be specific about the transmission',\n'           channel; do not just restate the macro numbers.',\n'  MICRO  - evidence specific to THIS asset: its own trend structure, volatility relative to its',\n'           own history, position within its 52-week range, volume behaviour versus its average,',\n'           and any asset-specific news. This is where you distinguish it from its peers.',\n'  TECHNICAL - what the price structure alone says: trend, momentum, extension, key levels.',\n'',\n'SCORING - be disciplined, these are the fields the reader checks first',\n'  conviction (1-5): strength of the directional evidence. 1 = little to go on, 5 = strong',\n'    confluence across all three lenses. Most sections should land at 2 or 3. A 5 requires macro,',\n'    micro and technical all pointing the same way with clean data.',\n'  confidence.data_quality (0-100): how complete the INPUT was. Start from the data inventory',\n'    below. Thin history, few headlines, or a partial macro backdrop must pull this down hard.',\n'    This is about the evidence available to you, not about how the asset looks.',\n'  confidence.signal_agreement (0-100): how much the three lenses agree. Full agreement is high;',\n'    macro and technical pointing opposite ways is low. This is independent of direction.',\n'  confidence.score (0-100): the composite. It cannot exceed data_quality - if you could not see',\n'    much, you cannot be confident, however clean the story looks. Say why in the rationale.',\n'',\n'ASSET: ' + a.name + ' (' + a.symbol + ') - ' + a.type,\n(a.error ? 'DATA PROBLEM: ' + a.error + ' - set every confidence field at or below 20 and say so.' : null),\n'',\n'DATA INVENTORY (what you can actually see this run):',\ninventory,\n'',\n'PRICE AND TREND DATA (computed deterministically - trust these numbers):',\ntech,\n'',\n'RECENT HEADLINES (last ~3 days, unverified aggregator output):',\nnews,\n'',\n'GLOBAL MACRO BACKDROP (identical for every asset this run):',\n(a.macro_text || '  (unavailable)'),\n'',\n'Return structured output. Keep each field tight - the briefing covers several assets.',\n'level_to_watch must be a bare number taken from the data above, no words and no explanation.',\n'Scenarios must each be one sentence naming an observable trigger, not a price prediction.',\n  ].filter((l) => l !== null).join('\\n');\n\n  return { json: { symbol: a.symbol, name: a.name, type: a.type, price: a.price, prompt } };\n});"
+      },
+      "id": "build-analysis-prompt",
+      "name": "Build Analysis Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}",
+        "hasOutputParser": true
+      },
+      "id": "analyst",
+      "name": "Asset Analyst (AI)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        620,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "schemaType": "manual",
+        "inputSchema": "{\n  \"type\": \"object\",\n  \"properties\": {\n    \"symbol\": {\n      \"type\": \"string\"\n    },\n    \"macro_read\": {\n      \"type\": \"string\",\n      \"description\": \"How the macro regime bears on this asset, naming the transmission channel. 2-3 sentences.\"\n    },\n    \"micro_read\": {\n      \"type\": \"string\",\n      \"description\": \"Evidence specific to this asset: its own volatility, range position, volume behaviour, asset-specific news.\"\n    },\n    \"technical_read\": {\n      \"type\": \"string\",\n      \"description\": \"What price structure alone shows: trend, momentum, extension, levels.\"\n    },\n    \"news_read\": {\n      \"type\": \"string\",\n      \"description\": \"What headlines add, including an explicit note when thin or low quality.\"\n    },\n    \"stance\": {\n      \"type\": \"string\",\n      \"enum\": [\n        \"constructive\",\n        \"neutral\",\n        \"cautious\"\n      ]\n    },\n    \"conviction\": {\n      \"type\": \"integer\",\n      \"description\": \"1-5, strength of directional evidence\"\n    },\n    \"confidence\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"score\": {\n          \"type\": \"integer\",\n          \"description\": \"0-100 composite; must not exceed data_quality\"\n        },\n        \"data_quality\": {\n          \"type\": \"integer\",\n          \"description\": \"0-100, completeness of the input data\"\n        },\n        \"signal_agreement\": {\n          \"type\": \"integer\",\n          \"description\": \"0-100, how much macro/micro/technical agree\"\n        },\n        \"rationale\": {\n          \"type\": \"string\",\n          \"description\": \"One or two sentences on what caps the score\"\n        }\n      },\n      \"required\": [\n        \"score\",\n        \"data_quality\",\n        \"signal_agreement\",\n        \"rationale\"\n      ]\n    },\n    \"key_drivers\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"key_risks\": {\n      \"type\": \"array\",\n      \"items\": {\n        \"type\": \"string\"\n      }\n    },\n    \"level_to_watch\": {\n      \"type\": \"string\",\n      \"description\": \"A bare number from the supplied data. No words. Empty string if no price history.\"\n    },\n    \"invalidation\": {\n      \"type\": \"string\"\n    },\n    \"conflicts\": {\n      \"type\": \"string\",\n      \"description\": \"Where the three lenses disagree. Empty string if aligned.\"\n    },\n    \"scenarios\": {\n      \"type\": \"object\",\n      \"properties\": {\n        \"bull\": {\n          \"type\": \"string\"\n        },\n        \"base\": {\n          \"type\": \"string\"\n        },\n        \"bear\": {\n          \"type\": \"string\"\n        }\n      },\n      \"required\": [\n        \"bull\",\n        \"base\",\n        \"bear\"\n      ]\n    },\n    \"time_horizon\": {\n      \"type\": \"string\",\n      \"description\": \"e.g. '2-4 weeks'\"\n    }\n  },\n  \"required\": [\n    \"symbol\",\n    \"macro_read\",\n    \"micro_read\",\n    \"technical_read\",\n    \"news_read\",\n    \"stance\",\n    \"conviction\",\n    \"confidence\",\n    \"key_drivers\",\n    \"key_risks\",\n    \"invalidation\",\n    \"scenarios\"\n  ]\n}"
+      },
+      "id": "schema",
+      "name": "Asset Schema",
+      "type": "@n8n/n8n-nodes-langchain.outputParserStructured",
+      "typeVersion": 1.2,
+      "position": [
+        780,
+        470
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const rows = $input.all().map((i) => i.json.output || i.json);\nconst macro = $('Build Macro Context').first().json.macro_text || '(unavailable)';\n\nconst summary = rows.map((r) =>\n  '- ' + r.symbol + ' | stance: ' + r.stance + ' | conviction: ' + r.conviction + '/5'\n  + ' | confidence: ' + ((r.confidence && r.confidence.score) || '-')\n  + '\\n  macro: ' + (r.macro_read || '')\n  + '\\n  micro: ' + (r.micro_read || '')\n  + '\\n  risks: ' + ((r.key_risks || []).join('; '))\n).join('\\n');\n\nconst prompt = [\n'You are writing the opening synthesis of a daily markets briefing, after the per-asset',\n'sections have been drafted. This is research, not personalised investment advice.',\n'',\n'RULES',\n'- Use only what is below. Invent nothing.',\n'- Look for what the individual sections could not see: shared drivers, crowding into one',\n'  theme, assets that are effectively the same bet, and places where sections contradict.',\n'- Name the single biggest thing that would change the whole picture this week.',\n'- Be candid when evidence is thin. A quiet day should read as a quiet day.',\n'',\n'MACRO BACKDROP:', macro, '',\n'PER-ASSET SECTIONS:', summary, '',\n'Write in Telegram-safe Markdown, under 250 words:',\n'*Backdrop* - two or three sentences on the macro regime and what it implies for risk assets.',\n'*Themes* - 2 to 4 bullets on shared drivers, concentration and correlation across the watchlist.',\n'*Watch* - one bullet naming the key event, level or release that would change the read.',\n'Do not repeat the per-asset numbers; the reader already has them.',\n].join('\\n');\n\nreturn [{ json: { analyses: rows, asset_count: rows.length, prompt } }];"
+      },
+      "id": "collect-analyses",
+      "name": "Collect Analyses",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        860,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.prompt }}"
+      },
+      "id": "digest",
+      "name": "Portfolio Digest (AI)",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.5,
+      "position": [
+        1080,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Writes the briefing to disk for the dashboard. In 'memory' mode this node\n// is a no-op pass-through, so the workflow runs unchanged on n8n Cloud.\nconst first = $input.first().json;\nconst STORAGE = $('Watchlist').first().json._storage || 'memory';\nconst DIR = $('Watchlist').first().json._dataDir || '/data/watchlist';\n\nif (STORAGE !== 'file') return $input.all();\n\nlet fs;\ntry {\n  fs = require('fs');\n} catch (e) {\n  // NODE_FUNCTION_ALLOW_BUILTIN=fs not set - skip persistence rather than fail the run\n  return $input.all();\n}\n\nconst FILE = DIR + '/watchlist-data.json';\nconst digest = first.text || first.output || '';\nconst analyses = $('Collect Analyses').first().json.analyses || [];\nconst enriched = $('Parse News').all().map((i) => i.json);\nconst macro = $('Build Macro Context').first().json || {};\nconst today = new Date().toISOString().slice(0, 10);\n\nlet store = { assets: {} };\ntry { store = JSON.parse(fs.readFileSync(FILE, 'utf8')); } catch (e) {}\nif (!store.assets) store.assets = {};\n\nconst byId = {};\nanalyses.forEach((a) => { byId[a.symbol] = a; });\n\nconst keep = {};\nenriched.forEach((ind) => {\n  keep[ind.symbol] = true;\n  const prev = store.assets[ind.symbol] || { calls: [] };\n  const a = byId[ind.symbol];\n\n  let calls = (prev.calls || []).filter((c) => c.date !== today);\n  if (a) calls.push({\n    date: today, stance: a.stance, conviction: a.conviction,\n    confidence: a.confidence || {}, price: ind.price, rsi14: ind.rsi14,\n    macro_read: a.macro_read || '', micro_read: a.micro_read || '',\n    technical_read: a.technical_read || '', news_read: a.news_read || '',\n    key_drivers: a.key_drivers || [], key_risks: a.key_risks || [],\n    level_to_watch: a.level_to_watch || '', invalidation: a.invalidation || '',\n    conflicts: a.conflicts || '', scenarios: a.scenarios || null,\n    time_horizon: a.time_horizon || '',\n  });\n  calls.sort((x, y) => (x.date < y.date ? -1 : 1));\n\n  const ind2 = Object.assign({}, ind);\n  ['series','headlines','macro_text','macro_lines','url','newsUrl','_storage','_dataDir']\n    .forEach((k) => delete ind2[k]);\n\n  store.assets[ind.symbol] = {\n    name: ind.name, type: ind.type,\n    series: (ind.series && ind.series.length) ? ind.series : (prev.series || []),\n    indicators: ind2,\n    headlines: ind.headlines || [],\n    calls: calls.slice(-400),\n  };\n});\n\nObject.keys(store.assets).forEach((s) => { if (!keep[s]) delete store.assets[s]; });\n\nstore.digest = digest;\nstore.macro = { text: macro.macro_text || '', lines: macro.macro_lines || [] };\nstore.updated = new Date().toISOString();\n\ntry { fs.writeFileSync(FILE, JSON.stringify(store)); } catch (e) {}\nreturn $input.all();"
+      },
+      "id": "persist-snapshot",
+      "name": "Persist Snapshot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const first = $input.first().json;\nconst digest = first.text || first.output || '';\nconst rows = $('Collect Analyses').first().json.analyses || [];\nconst TZ = 'Asia/Dubai';   // <- change to your timezone\n\nconst date = new Date().toLocaleDateString('en-GB', { timeZone: TZ, day: '2-digit', month: 'short', year: 'numeric' });\n\n// Telegram HTML mode: escape model text, then apply our own tags.\n// HTML is used rather than Markdown because a stray * or _ in the model's\n// prose cannot be escaped in Telegram's legacy Markdown and breaks the message.\nconst esc = (s) => String(s == null ? '' : s)\n  .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\nconst md2html = (s) => esc(s)\n  .replace(/\\*\\*(.+?)\\*\\*/g, '<b>$1</b>').replace(/\\*(.+?)\\*/g, '<b>$1</b>')\n  .replace(/_([^_\\n]+)_/g, '<i>$1</i>');\n\nconst dot = { constructive: '\\ud83d\\udfe2', neutral: '\\u26aa', cautious: '\\ud83d\\udd34' };\n\nconst board = rows.map((r) =>\n  (dot[r.stance] || '\\u26aa') + ' <b>' + esc(r.symbol) + '</b> \\u2014 ' + esc(r.stance)\n  + ' (' + esc(r.conviction) + '/5, conf ' + esc((r.confidence && r.confidence.score) || '-') + ')'\n  + (r.level_to_watch ? '  \\u00b7  watch ' + esc(String(r.level_to_watch).slice(0, 40)) : '')\n).join('\\n');\n\nconst detail = rows.map((r) =>\n  '<b>' + esc(r.symbol) + '</b>  ' + esc(r.technical_read || r.micro_read || '')\n  + (r.key_risks && r.key_risks.length ? '\\n  \\u26a0\\ufe0f ' + esc(r.key_risks[0]) : '')\n  + (r.invalidation ? '\\n  \\u21a9\\ufe0f invalidated if: ' + esc(r.invalidation) : '')\n).join('\\n\\n');\n\nconst message = [\n  '\\ud83d\\udcca <b>Watchlist Briefing \\u2014 ' + esc(date) + '</b>', '',\n  board, '', md2html(digest), '', detail, '',\n  '<i>Automated research notes. Not investment advice.</i>',\n].join('\\n');\n\nreturn [{ json: { message: message.slice(0, 3900), board: board.replace(/<[^>]+>/g, ''), date } }];"
+      },
+      "id": "format-digest",
+      "name": "Format Digest",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1520,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.message }}",
+        "additionalFields": {
+          "parse_mode": "HTML",
+          "appendAttribution": false
+        }
+      },
+      "id": "tg",
+      "name": "Telegram Briefing",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1740,
+        240
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Daily Trigger": {
+      "main": [
+        [
+          {
+            "node": "Watchlist",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Fetch Fear & Greed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Watchlist": {
+      "main": [
+        [
+          {
+            "node": "Fetch Price History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Price History": {
+      "main": [
+        [
+          {
+            "node": "Compute Indicators",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Indicators": {
+      "main": [
+        [
+          {
+            "node": "Fetch News RSS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch News RSS": {
+      "main": [
+        [
+          {
+            "node": "Parse News",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse News": {
+      "main": [
+        [
+          {
+            "node": "Merge Context",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Fetch Fear & Greed": {
+      "main": [
+        [
+          {
+            "node": "Macro Symbols",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Macro Symbols": {
+      "main": [
+        [
+          {
+            "node": "Fetch Macro Quotes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Macro Quotes": {
+      "main": [
+        [
+          {
+            "node": "Build Macro Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Macro Context": {
+      "main": [
+        [
+          {
+            "node": "Merge Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Context": {
+      "main": [
+        [
+          {
+            "node": "Build Analysis Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Analysis Prompt": {
+      "main": [
+        [
+          {
+            "node": "Asset Analyst (AI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Asset Analyst (AI)": {
+      "main": [
+        [
+          {
+            "node": "Collect Analyses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Analyses": {
+      "main": [
+        [
+          {
+            "node": "Portfolio Digest (AI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Portfolio Digest (AI)": {
+      "main": [
+        [
+          {
+            "node": "Persist Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Snapshot": {
+      "main": [
+        [
+          {
+            "node": "Format Digest",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Digest": {
+      "main": [
+        [
+          {
+            "node": "Telegram Briefing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Asset Schema": {
+      "ai_outputParser": [
+        [
+          {
+            "node": "Asset Analyst (AI)",
+            "type": "ai_outputParser",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true
+  },
+  "pinData": {},
+  "meta": {
+    "templateId": "watchlist-intelligence"
+  },
+  "tags": []
+}

@@ -1,0 +1,75 @@
+{
+  "name": "Watchlist Save API",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "watchlist-save",
+        "responseMode": "lastNode",
+        "options": {
+          "allowedOrigins": "*"
+        }
+      },
+      "id": "wh",
+      "name": "Watchlist Save Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -360,
+        300
+      ],
+      "webhookId": "watchlist-save-hook"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Validate and write the watchlist. Body arrives from the dashboard editor.\nconst fs = require('fs');\nconst DIR = '/data/watchlist';\nconst TOKEN = 'CHANGE_ME_SHARED_SECRET';   // must match SAVE_TOKEN in the dashboard\n\nconst req = $input.first().json;\nconst headers = req.headers || {};\nconst body = req.body || {};\n\nif (headers['x-watchlist-token'] !== TOKEN) {\n  return [{ json: { ok: false, error: 'bad token' } }];\n}\n\nconst incoming = Array.isArray(body.assets) ? body.assets : [];\nconst clean = [];\nconst seen = {};\n\nfor (const a of incoming) {\n  const symbol = String(a.symbol || '').trim().toUpperCase().slice(0, 12);\n  let id = String(a.id || '').trim().slice(0, 40);\n  if (!symbol || !id) continue;\n  if (seen[symbol]) continue;\n  if (!/^[A-Z0-9.\\-:]+$/.test(symbol)) continue;\n  // CoinGecko ids are lowercase slugs; equity tickers are uppercase\n  id = (a.type === 'crypto') ? id.toLowerCase() : id.toUpperCase();\n  seen[symbol] = true;\n  clean.push({\n    symbol,\n    name: String(a.name || symbol).trim().slice(0, 60),\n    type: a.type === 'crypto' ? 'crypto' : 'equity',\n    id,\n    news: String(a.news || (a.name || symbol)).trim().slice(0, 120),\n  });\n  if (clean.length >= 24) break;   // quota guard\n}\n\nif (!clean.length) return [{ json: { ok: false, error: 'no valid assets' } }];\n\nfs.writeFileSync(DIR + '/watchlist.json', JSON.stringify({\n  updated: new Date().toISOString(), news_window: '3d', assets: clean,\n}, null, 2));\n\nreturn [{ json: { ok: true, count: clean.length, assets: clean.map((a) => a.symbol) } }];"
+      },
+      "id": "val",
+      "name": "Validate & Write",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Watchlist save endpoint\n\nOptional. Only needed if you want to edit the watchlist from the dashboard.\n\n1. Set `TOKEN` to match `SAVE_TOKEN` in the dashboard HTML.\n2. Needs `NODE_FUNCTION_ALLOW_BUILTIN=fs`.\n3. **Activate this workflow** - production webhooks only listen when active.",
+        "height": 280,
+        "width": 400,
+        "color": 6
+      },
+      "id": "note",
+      "name": "Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -360,
+        -40
+      ]
+    }
+  ],
+  "connections": {
+    "Watchlist Save Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate & Write",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {},
+  "meta": {
+    "templateId": "watchlist-save-api"
+  },
+  "tags": []
+}
